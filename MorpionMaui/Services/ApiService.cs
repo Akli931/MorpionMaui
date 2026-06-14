@@ -9,29 +9,55 @@ public class ApiService
         BaseAddress = new Uri("http://localhost:5046/")
     };
 
-    // POST /api/games → créer une partie
+    private string? _token = null;
+
+    // POST /register
+    public async Task<bool> RegisterAsync(string email, string password)
+    {
+        var response = await _http.PostAsJsonAsync("register", new { email, password });
+        return response.IsSuccessStatusCode;
+    }
+
+    // POST /login
+    public async Task<bool> LoginAsync(string email, string password)
+    {
+        var response = await _http.PostAsJsonAsync("login", new { email, password });
+        if (!response.IsSuccessStatusCode) return false;
+
+        var result = await response.Content.ReadFromJsonAsync<LoginResult>();
+        _token = result?.AccessToken;
+        return _token != null;
+    }
+
+    // POST /api/games
     public async Task<Guid?> CreateGameAsync()
     {
-        var response = await _http.PostAsync("api/games", null);
+        var request = new HttpRequestMessage(HttpMethod.Post, "api/games");
+        request.Headers.Authorization = new("Bearer", _token);
+
+        var response = await _http.SendAsync(request);
         if (!response.IsSuccessStatusCode) return null;
 
         var result = await response.Content.ReadFromJsonAsync<CreateGameResult>();
         return result?.GameId;
     }
 
-    // POST /api/games/{id}/move → jouer un coup (position 0-8)
+    // POST /api/games/{id}/move
     public async Task<GameStateResult?> PlayMoveAsync(Guid gameId, int position)
     {
-        var response = await _http.PostAsJsonAsync($"api/games/{gameId}/move", new { position });
+        var request = new HttpRequestMessage(HttpMethod.Post, $"api/games/{gameId}/move");
+        request.Headers.Authorization = new("Bearer", _token);
+        request.Content = JsonContent.Create(new { position });
+
+        var response = await _http.SendAsync(request);
         if (!response.IsSuccessStatusCode) return null;
 
         return await response.Content.ReadFromJsonAsync<GameStateResult>();
     }
 }
 
-// DTOs pour désérialiser les réponses de l'API
+public record LoginResult(string AccessToken, string RefreshToken);
 public record CreateGameResult(Guid GameId, string Message);
-
 public record GameStateResult(
     Guid GameId,
     string?[] Board,
