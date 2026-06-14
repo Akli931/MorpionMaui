@@ -1,16 +1,18 @@
 ﻿using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using MorpionMaui.Models;
+using MorpionMaui.Services;
 
 namespace MorpionMaui.ViewModels
 {
     public partial class GameViewModel : ObservableObject
     {
         private readonly GameBoard _board = new();
-        private readonly BotPlayer _bot = new();
         private readonly FakeGameHistory _history = FakeGameHistory.Instance;
+        private readonly ApiService _api = new();
 
         private bool _isVsBot = false;
+        private Guid? _gameId = null;
 
         [ObservableProperty] private bool modeVisible = true;
         [ObservableProperty] private bool jeuVisible = false;
@@ -36,9 +38,22 @@ namespace MorpionMaui.ViewModels
         }
 
         [RelayCommand]
-        private void ChoisirMode(string param)
+        private async Task ChoisirMode(string param)
         {
             _isVsBot = param == "bot";
+
+            if (_isVsBot)
+            {
+                StatusText = "Connexion à l'API...";
+                _gameId = await _api.CreateGameAsync();
+
+                if (_gameId == null)
+                {
+                    StatusText = "Erreur : impossible de contacter l'API";
+                    return;
+                }
+            }
+
             ModeVisible = false;
             JeuVisible = true;
             StatusText = "Tour du joueur X";
@@ -48,6 +63,7 @@ namespace MorpionMaui.ViewModels
         private void NouvellePartie()
         {
             _board.Reset();
+            _gameId = null;
             ModeVisible = true;
             JeuVisible = false;
             StatusText = "Choisis ton mode de jeu";
@@ -64,6 +80,19 @@ namespace MorpionMaui.ViewModels
             int row = int.Parse(parts[0]);
             int col = int.Parse(parts[1]);
 
+            if (_isVsBot)
+            {
+                await PlayVsApi(row, col);
+            }
+            else
+            {
+                PlayLocal(row, col);
+            }
+        }
+
+        // Mode local (Humain vs Humain) — inchangé
+        private void PlayLocal(int row, int col)
+        {
             bool valide = _board.Play(row, col);
             if (!valide) return;
 
@@ -71,55 +100,80 @@ namespace MorpionMaui.ViewModels
 
             if (_board.IsGameOver)
             {
-                HandleEndGame();
+                HandleEndGameLocal();
                 return;
-            }
-
-            if (_isVsBot)
-            {
-                StatusText = "Bot réfléchit...";
-                await Task.Delay(500);
-
-                var (botRow, botCol) = _bot.ChooseMove(_board);
-                _board.Play(botRow, botCol);
-                SetCell(botRow, botCol, _board.GetCell(botRow, botCol).ToString());
-
-                if (_board.IsGameOver)
-                {
-                    HandleEndGame();
-                    return;
-                }
             }
 
             StatusText = $"Tour du joueur {_board.CurrentPlayer}";
         }
 
-        private void HandleEndGame()
+        // Mode API (Humain vs Bot)
+        private async Task PlayVsApi(int row, int col)
+        {
+            if (_gameId == null) return;
+
+            // Convertir (row, col) en position 0-8
+            int position = row * 3 + col;
+
+            StatusText = "En attente de l'API...";
+            var state = await _api.PlayMoveAsync(_gameId.Value, position);
+
+            if (state == null)
+            {
+                StatusText = "Erreur lors du coup";
+                return;
+            }
+
+            // Mettre à jour tout le plateau depuis la réponse de l'API
+            UpdateBoardFromApi(state.Board);
+
+            if (state.Status == "Finished")
+            {
+                HandleEndGameApi(state.Winner);
+                return;
+            }
+
+            StatusText = "Tour du joueur X";
+        }
+
+        private void UpdateBoardFromApi(string?[] board)
+        {
+            // L'API renvoie un tableau de 9 cases (0-8)
+            Cell00 = board[0] ?? "";
+            Cell01 = board[1] ?? "";
+            Cell02 = board[2] ?? "";
+            Cell10 = board[3] ?? "";
+            Cell11 = board[4] ?? "";
+            Cell12 = board[5] ?? "";
+            Cell20 = board[6] ?? "";
+            Cell21 = board[7] ?? "";
+            Cell22 = board[8] ?? "";
+        }
+
+        private void HandleEndGameLocal()
         {
             if (_board.Winner.HasValue)
+                StatusText = $"Joueur {_board.Winner.Value} a gagné !";
+            else
+                StatusText = "Match nul !";
+        }
+
+        private void HandleEndGameApi(string? winner)
+        {
+            if (winner == "X")
             {
-                if (_isVsBot)
-                {
-                    if (_board.Winner.Value == 'X')
-                    {
-                        StatusText = "Tu as gagné !";
-                        _history.AjouterPartie("Victoire");
-                    }
-                    else
-                    {
-                        StatusText = "Le bot a gagné !";
-                        _history.AjouterPartie("Défaite");
-                    }
-                }
-                else
-                {
-                    StatusText = $"Joueur {_board.Winner.Value} a gagné !";
-                }
+                StatusText = "Tu as gagné !";
+                _history.AjouterPartie("Victoire");
+            }
+            else if (winner == "O")
+            {
+                StatusText = "Le bot a gagné !";
+                _history.AjouterPartie("Défaite");
             }
             else
             {
                 StatusText = "Match nul !";
-                if (_isVsBot) _history.AjouterPartie("Nul");
+                _history.AjouterPartie("Nul");
             }
 
             Victoires = _history.Victoires;
